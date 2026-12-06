@@ -46,6 +46,7 @@ local function getEnvFunc(name)
 	if name == "isfile" and type(isfile) == "function" then return isfile end
 	if name == "delfile" and type(delfile) == "function" then return delfile end
 	if name == "mousemoverel" and type(mousemoverel) == "function" then return mousemoverel end
+	if name == "setfpscap" and type(setfpscap) == "function" then return setfpscap end
 	return nil
 end
 
@@ -85,15 +86,31 @@ local THEMES = {
 		glint = Color3.fromRGB(255, 145, 245),
 		dot = Color3.fromRGB(185, 100, 255),
 	},
+	Dark = {
+		name = "Dark",
+		main = Color3.fromRGB(22, 22, 28),
+		white = Color3.fromRGB(75, 78, 92),
+		warm = Color3.fromRGB(10, 10, 14),
+		glint = Color3.fromRGB(130, 138, 160),
+		dot = Color3.fromRGB(32, 34, 42),
+	},
+	Blood = {
+		name = "Blood",
+		main = Color3.fromRGB(175, 12, 22),
+		white = Color3.fromRGB(255, 55, 65),
+		warm = Color3.fromRGB(85, 5, 12),
+		glint = Color3.fromRGB(255, 110, 110),
+		dot = Color3.fromRGB(190, 18, 28),
+	},
 }
 
-local THEME_ORDER = {"Heavenly", "Sky", "Fire", "Purple"}
+local THEME_ORDER = {"Heavenly", "Sky", "Fire", "Purple", "Dark", "Blood"}
 
 local HEIGHT_OFFSET = 2.75
 local FOLLOW_SPEED = 7.5
 local FADE_IN_TIME = 0.45
 local WING_SCALE = 1.0
-local FLY_SPEED = 60
+local FLY_SPEED_BASE = 60
 local AIM_FOV_RADIUS = 450
 
 local fadeTweenInfo = TweenInfo.new(FADE_IN_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -102,6 +119,7 @@ local fadeTweenInfo = TweenInfo.new(FADE_IN_TIME, Enum.EasingStyle.Quad, Enum.Ea
 local config = {
 	noclip = false,
 	fly = false,
+	speed2x = false,
 	esp = false,
 	autoAim = false,
 	aimMode = "Sniper", -- "Sniper" (Head) or "Shot" (Torso)
@@ -136,6 +154,7 @@ local haloRuntime = nil
 local wingsRuntime = nil
 
 local startTime = os.clock()
+local virtualTime = 0
 local idlePhase = 0
 local birdPhase = 0
 local runBlend = 0
@@ -175,8 +194,35 @@ espFolder.Name = "MimiHub_ESP"
 espFolder.Parent = workspace
 
 -- ==========================================
--- MAIN FEATURES: NOCLIP, FLY, ESP, AUTO AIM
+-- MAIN FEATURES: NOCLIP, FLY, 2X SPEED, ESP, AUTO AIM
 -- ==========================================
+local function applySpeedState()
+	local mult = config.speed2x and 2 or 1
+	if currentHumanoid and currentHumanoid.Parent then
+		currentHumanoid.WalkSpeed = 16 * mult
+	end
+
+	-- Global environment flag for other running scripts
+	sharedEnv.MimiHub_SpeedMultiplier = mult
+	if rawget(sharedEnv, "task") and type(sharedEnv.task.wait) == "function" then
+		if not sharedEnv.__mimi_orig_wait then
+			sharedEnv.__mimi_orig_wait = sharedEnv.task.wait
+		end
+		if config.speed2x then
+			sharedEnv.task.wait = function(t)
+				return sharedEnv.__mimi_orig_wait((t or 0.033) / 2)
+			end
+		else
+			sharedEnv.task.wait = sharedEnv.__mimi_orig_wait
+		end
+	end
+
+	local fpsCap = getEnvFunc("setfpscap")
+	if fpsCap then
+		pcall(fpsCap, config.speed2x and 240 or 60)
+	end
+end
+
 local function applyNoclipToCharacter(char)
 	if not char or not char:IsDescendantOf(workspace) then
 		return
@@ -295,7 +341,6 @@ local function isTeammate(otherPlayer)
 	if player.Team ~= otherPlayer.Team then
 		return false
 	end
-	-- Only treat as teammate if there is at least one player on another team
 	for _, p in ipairs(Players:GetPlayers()) do
 		if p.Team and p.Team ~= player.Team then
 			return true
@@ -344,7 +389,7 @@ local function findClosestAimTarget(cam)
 	return bestPart
 end
 
--- ESP helpers (attached to screenGui once GUI is created)
+-- ESP helpers
 local espGuiContainer = nil
 
 local function removeEspForPlayer(targetPlayer)
@@ -1060,6 +1105,7 @@ end
 local function applyAllStates(forceVisualRespawn)
 	applyNoclipState()
 	applyFlyState()
+	applySpeedState()
 	applyEspState()
 	applyVisualsState(forceVisualRespawn)
 end
@@ -1161,12 +1207,13 @@ end
 local CONFIG_FILE = "MimiHub_Config.json"
 local LEGACY_CONFIG_PATH = "MimiHub/config.json"
 
-local mainFrame -- forward reference for saving/restoring window position
+local mainFrame
 local currentTab = "Main"
 
 local function applyLoadedData(data)
 	config.noclip = data.noclip == true
 	config.fly = data.fly == true
+	config.speed2x = data.speed2x == true
 	config.esp = data.esp == true
 	config.autoAim = data.autoAim == true
 	if data.aimMode == "Shot" or data.aimMode == "Sniper" then
@@ -1231,7 +1278,6 @@ local function readConfigFileSafe(path)
 end
 
 local function loadSavedConfig()
-	-- 1. Try disk file (persists after exiting the game)
 	local rawFile = readConfigFileSafe(CONFIG_FILE) or readConfigFileSafe(LEGACY_CONFIG_PATH)
 	if rawFile then
 		local decoded = decodeConfigJson(rawFile)
@@ -1241,7 +1287,6 @@ local function loadSavedConfig()
 		end
 	end
 
-	-- 2. Try optional Server DataStore RemoteFunction (for Roblox Studio games)
 	local remote = ReplicatedStorage:FindFirstChild("MimiHub_ConfigRemote")
 	if remote and remote:IsA("RemoteFunction") then
 		local ok, rawRemote = pcall(function()
@@ -1256,7 +1301,6 @@ local function loadSavedConfig()
 		end
 	end
 
-	-- 3. Session fallbacks
 	local envDecoded = decodeConfigJson(sharedEnv.MimiHub_SavedConfig)
 	if envDecoded then
 		applyLoadedData(envDecoded)
@@ -1284,6 +1328,7 @@ local function saveCurrentConfig()
 	local payload = {
 		noclip = config.noclip,
 		fly = config.fly,
+		speed2x = config.speed2x,
 		esp = config.esp,
 		autoAim = config.autoAim,
 		aimMode = config.aimMode,
@@ -1308,7 +1353,6 @@ local function saveCurrentConfig()
 	sharedEnv.MimiHub_SavedConfig = encoded
 	player:SetAttribute("MimiHub_Config", encoded)
 
-	-- 1. Save to disk file (persists across game restarts)
 	local fsWrite = getEnvFunc("writefile")
 	if fsWrite then
 		local okWrite = pcall(fsWrite, CONFIG_FILE, encoded)
@@ -1323,7 +1367,6 @@ local function saveCurrentConfig()
 		end
 	end
 
-	-- 2. Try optional Server DataStore RemoteFunction (for Roblox Studio)
 	local remote = ReplicatedStorage:FindFirstChild("MimiHub_ConfigRemote")
 	if remote and remote:IsA("RemoteFunction") then
 		local okRemote = pcall(function()
@@ -1340,6 +1383,7 @@ end
 local function resetConfigToDefaults()
 	config.noclip = false
 	config.fly = false
+	config.speed2x = false
 	config.esp = false
 	config.autoAim = false
 	config.aimMode = "Sniper"
@@ -1379,7 +1423,7 @@ local function resetConfigToDefaults()
 end
 
 -- ==========================================
--- GUI: MIMI HUB (TRANSLUCENT WALL + PURE WHITE UI)
+-- GUI: MIMI HUB
 -- ==========================================
 local playerGui = player:WaitForChild("PlayerGui")
 local oldGui = playerGui:FindFirstChild("MimiHubGUI")
@@ -1460,7 +1504,7 @@ topDivider.BackgroundTransparency = 0.65
 topDivider.BorderSizePixel = 0
 topDivider.Parent = topBar
 
--- Top-left: MIMI HUB + ALL GAME
+-- Top-left brand
 local brandTitle = Instance.new("TextLabel")
 brandTitle.Size = UDim2.fromOffset(140, 24)
 brandTitle.Position = UDim2.fromOffset(16, 12)
@@ -1483,7 +1527,7 @@ brandSub.TextColor3 = UI_SOFT
 brandSub.TextXAlignment = Enum.TextXAlignment.Left
 brandSub.Parent = topBar
 
--- Top-center: PING | Username | FPS and Country below
+-- Top-center Info
 local infoBlock = Instance.new("Frame")
 infoBlock.Size = UDim2.fromOffset(340, 54)
 infoBlock.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1607,7 +1651,7 @@ contentArea.Parent = mainFrame
 local function createPageHeader(parent, text)
 	local h = Instance.new("TextLabel")
 	h.Size = UDim2.new(1, -32, 0, 22)
-	h.Position = UDim2.fromOffset(16, 14)
+	h.Position = UDim2.fromOffset(16, 12)
 	h.BackgroundTransparency = 1
 	h.Text = text
 	h.Font = Enum.Font.GothamBold
@@ -1619,7 +1663,7 @@ local function createPageHeader(parent, text)
 end
 
 local function createToggleCard(parent, title, subtitle, yOffset, onToggle, heightOverride)
-	local cardHeight = heightOverride or 52
+	local cardHeight = heightOverride or 48
 	local card = Instance.new("TextButton")
 	card.Size = UDim2.new(1, -32, 0, cardHeight)
 	card.Position = UDim2.fromOffset(16, yOffset)
@@ -1632,23 +1676,23 @@ local function createToggleCard(parent, title, subtitle, yOffset, onToggle, heig
 	local cardStroke = addStroke(card, UI_WHITE, 1.2, 0.65)
 
 	local tLabel = Instance.new("TextLabel")
-	tLabel.Size = UDim2.new(1, -90, 0, 20)
-	tLabel.Position = UDim2.fromOffset(14, cardHeight <= 54 and 7 or 9)
+	tLabel.Size = UDim2.new(1, -90, 0, 18)
+	tLabel.Position = UDim2.fromOffset(14, cardHeight <= 50 and 6 or 8)
 	tLabel.BackgroundTransparency = 1
 	tLabel.Text = title
 	tLabel.Font = Enum.Font.GothamBold
-	tLabel.TextSize = 15
+	tLabel.TextSize = 14
 	tLabel.TextColor3 = UI_WHITE
 	tLabel.TextXAlignment = Enum.TextXAlignment.Left
 	tLabel.Parent = card
 
 	local sLabel = Instance.new("TextLabel")
-	sLabel.Size = UDim2.new(1, -90, 0, 16)
-	sLabel.Position = UDim2.fromOffset(14, cardHeight <= 54 and 28 or 32)
+	sLabel.Size = UDim2.new(1, -90, 0, 15)
+	sLabel.Position = UDim2.fromOffset(14, cardHeight <= 50 and 26 or 30)
 	sLabel.BackgroundTransparency = 1
 	sLabel.Text = subtitle
 	sLabel.Font = Enum.Font.Gotham
-	sLabel.TextSize = 11
+	sLabel.TextSize = 10
 	sLabel.TextColor3 = UI_SOFT
 	sLabel.TextXAlignment = Enum.TextXAlignment.Left
 	sLabel.Parent = card
@@ -1706,10 +1750,15 @@ local function maybeAutoSave()
 	end
 end
 
--- PAGE 1: MAIN
-local mainPage = Instance.new("Frame")
+-- PAGE 1: MAIN (Scrolling Frame для идеального умещения элементов)
+local mainPage = Instance.new("ScrollingFrame")
 mainPage.Size = UDim2.fromScale(1, 1)
 mainPage.BackgroundTransparency = 1
+mainPage.BorderSizePixel = 0
+mainPage.ScrollBarThickness = 4
+mainPage.ScrollBarImageColor3 = UI_WHITE
+mainPage.ScrollBarImageTransparency = 0.5
+mainPage.CanvasSize = UDim2.new(0, 0, 0, 440)
 mainPage.Parent = contentArea
 createPageHeader(mainPage, "Main")
 
@@ -1717,61 +1766,75 @@ local updateNoclipUI = createToggleCard(
 	mainPage,
 	"Noclip",
 	"Walk through walls and solid objects",
-	42,
+	38,
 	function()
 		config.noclip = not config.noclip
 		refreshUI()
 		applyNoclipState()
 		maybeAutoSave()
 	end,
-	52
+	48
 )
 
 local updateFlyUI = createToggleCard(
 	mainPage,
 	"Fly",
 	"Free flight using camera direction",
-	102,
+	92,
 	function()
 		config.fly = not config.fly
 		refreshUI()
 		applyFlyState()
 		maybeAutoSave()
 	end,
-	52
+	48
+)
+
+local updateSpeed2xUI = createToggleCard(
+	mainPage,
+	"2x Speed (All Scripts)",
+	"Doubles move speed, fly velocity & script animations",
+	146,
+	function()
+		config.speed2x = not config.speed2x
+		refreshUI()
+		applySpeedState()
+		maybeAutoSave()
+	end,
+	48
 )
 
 local updateEspUI = createToggleCard(
 	mainPage,
 	"ESP",
 	"White highlight and distance tags on all players",
-	162,
+	200,
 	function()
 		config.esp = not config.esp
 		refreshUI()
 		applyEspState()
 		maybeAutoSave()
 	end,
-	52
+	48
 )
 
 local updateAutoAimUI = createToggleCard(
 	mainPage,
 	"Auto Aim",
 	"Hold Right Click to lock cursor onto target",
-	222,
+	254,
 	function()
 		config.autoAim = not config.autoAim
 		refreshUI()
 		maybeAutoSave()
 	end,
-	52
+	48
 )
 
--- Auto Aim mode buttons: Aim Sniper (Head) & Aim Shot (Torso)
+-- Auto Aim mode buttons
 local aimModesRow = Instance.new("Frame")
-aimModesRow.Size = UDim2.new(1, -32, 0, 40)
-aimModesRow.Position = UDim2.fromOffset(16, 282)
+aimModesRow.Size = UDim2.new(1, -32, 0, 38)
+aimModesRow.Position = UDim2.fromOffset(16, 308)
 aimModesRow.BackgroundTransparency = 1
 aimModesRow.Parent = mainPage
 
@@ -1789,7 +1852,7 @@ local function createAimModeBtn(text, subtext, isRight)
 
 	local titleLbl = Instance.new("TextLabel")
 	titleLbl.Size = UDim2.new(1, -16, 0, 18)
-	titleLbl.Position = UDim2.fromOffset(10, 4)
+	titleLbl.Position = UDim2.fromOffset(10, 3)
 	titleLbl.BackgroundTransparency = 1
 	titleLbl.Text = text
 	titleLbl.Font = Enum.Font.GothamBold
@@ -1800,7 +1863,7 @@ local function createAimModeBtn(text, subtext, isRight)
 
 	local subLbl = Instance.new("TextLabel")
 	subLbl.Size = UDim2.new(1, -16, 0, 14)
-	subLbl.Position = UDim2.fromOffset(10, 22)
+	subLbl.Position = UDim2.fromOffset(10, 20)
 	subLbl.BackgroundTransparency = 1
 	subLbl.Text = subtext
 	subLbl.Font = Enum.Font.Gotham
@@ -1831,7 +1894,7 @@ end)
 
 local mainControlsHint = Instance.new("TextLabel")
 mainControlsHint.Size = UDim2.new(1, -32, 0, 22)
-mainControlsHint.Position = UDim2.fromOffset(16, 334)
+mainControlsHint.Position = UDim2.fromOffset(16, 354)
 mainControlsHint.BackgroundTransparency = 1
 mainControlsHint.Text = "Fly: WASD + Space / LeftCtrl  |  Auto Aim: Hold Right Mouse Button"
 mainControlsHint.Font = Enum.Font.Gotham
@@ -1939,7 +2002,7 @@ for idx, themeKey in ipairs(THEME_ORDER) do
 	themeButtons[themeKey] = {button = btn, stroke = stroke, label = lbl}
 end
 
--- PAGE 3: SETTINGS (CONFIGS)
+-- PAGE 3: SETTINGS
 local settingsPage = Instance.new("Frame")
 settingsPage.Size = UDim2.fromScale(1, 1)
 settingsPage.BackgroundTransparency = 1
@@ -2007,7 +2070,6 @@ local updateAutoSaveUI = createToggleCard(
 	52
 )
 
--- Config action buttons row (Save / Load / Reset)
 local btnRow = Instance.new("Frame")
 btnRow.Size = UDim2.new(1, -32, 0, 42)
 btnRow.Position = UDim2.fromOffset(16, 280)
@@ -2115,6 +2177,7 @@ end
 refreshUI = function()
 	updateNoclipUI(config.noclip)
 	updateFlyUI(config.fly)
+	updateSpeed2xUI(config.speed2x)
 	updateEspUI(config.esp)
 	updateAutoAimUI(config.autoAim)
 	updateHaloUI(config.halo)
@@ -2141,8 +2204,8 @@ refreshUI = function()
 
 	local aimDesc = (config.aimMode == "Shot") and "Aim Shot (Torso)" or "Aim Sniper (Head)"
 	cfgPreview.Text = string.format(
-		"Noclip: %s  |  Fly: %s  |  ESP: %s\nAuto Aim: %s (%s)\nHalo: %s  |  Wings: %s  |  Theme: %s",
-		yn(config.noclip), yn(config.fly), yn(config.esp),
+		"Noclip: %s  |  Fly: %s  |  2x: %s\nAuto Aim: %s (%s)\nHalo: %s  |  Wings: %s  |  Theme: %s",
+		yn(config.noclip), yn(config.fly), yn(config.speed2x),
 		yn(config.autoAim), aimDesc,
 		yn(config.halo), yn(config.wings),
 		getActiveTheme().name
@@ -2178,7 +2241,6 @@ resetConfigBtn.MouseButton1Click:Connect(function()
 	refreshUI()
 end)
 
--- Minimize / Show
 local function setMenuVisible(visible)
 	mainFrame.Visible = visible
 	openPill.Visible = not visible
@@ -2207,7 +2269,6 @@ trackConn(UserInputService.InputEnded:Connect(function(input)
 	end
 end))
 
--- Dragging window via topBar
 local dragging = false
 local dragStart, startWinPos
 
@@ -2238,7 +2299,6 @@ trackConn(UserInputService.InputEnded:Connect(function(input)
 	end
 end))
 
--- Player country detection (English)
 local COUNTRY_NAMES = {
 	RU = "Russia", UA = "Ukraine", BY = "Belarus", KZ = "Kazakhstan",
 	DE = "Germany", US = "United States", GB = "United Kingdom", PL = "Poland",
@@ -2279,7 +2339,7 @@ trackConn(RunService.Stepped:Connect(function()
 end))
 
 -- ==========================================
--- AUTO AIM LOOP (AFTER CAMERA UPDATE)
+-- AUTO AIM LOOP
 -- ==========================================
 RunService:BindToRenderStep("MimiHub_AutoAim", Enum.RenderPriority.Camera.Value + 1, function()
 	if not config.autoAim then
@@ -2301,10 +2361,8 @@ RunService:BindToRenderStep("MimiHub_AutoAim", Enum.RenderPriority.Camera.Value 
 		return
 	end
 
-	-- Lock camera aim onto target (Head for Sniper, Torso for Shot)
 	cam.CFrame = CFrame.lookAt(cam.CFrame.Position, targetPart.Position)
 
-	-- If cursor is unlocked (free cursor mode), also move cursor directly onto target
 	local moveRel = getEnvFunc("mousemoverel")
 	if moveRel and UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
 		local screenPos, onScreen = cam:WorldToViewportPoint(targetPart.Position)
@@ -2330,7 +2388,11 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
 	local now = os.clock()
 	fpsFrames += 1
 
-	-- Update FPS and Ping every 0.4s
+	local speedMult = config.speed2x and 2.0 or 1.0
+	local effectiveDt = dt * speedMult
+	virtualTime += effectiveDt
+
+	-- Update FPS and Ping
 	if now - lastHudUpdate >= 0.4 then
 		local fps = math.floor(fpsFrames / (now - lastHudUpdate) + 0.5)
 		fpsLabel.Text = "FPS: " .. tostring(fps)
@@ -2348,7 +2410,7 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
 		lastHudUpdate = now
 	end
 
-	-- Update ESP distance tags every 0.15s
+	-- Update ESP distance tags
 	if config.esp and (now - lastEspUpdate >= 0.15) then
 		lastEspUpdate = now
 		local myPos = currentRoot and currentRoot.Parent and currentRoot.Position
@@ -2362,7 +2424,7 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
 		end
 	end
 
-	-- Update Fly movement
+	-- Update Fly movement (акселерация x2 при включенном Speed 2x)
 	if config.fly and flyVelocity and flyOrientation and currentRoot and currentRoot.Parent then
 		local cam = workspace.CurrentCamera
 		if cam then
@@ -2378,7 +2440,7 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
 			if moveDir.Magnitude > 0 then
 				moveDir = moveDir.Unit
 			end
-			flyVelocity.VectorVelocity = moveDir * FLY_SPEED
+			flyVelocity.VectorVelocity = moveDir * (FLY_SPEED_BASE * speedMult)
 			flyOrientation.CFrame = cam.CFrame
 		end
 	end
@@ -2393,8 +2455,8 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
 		return
 	end
 
-	local safeDt = math.clamp(dt, 0, 0.1)
-	local t = now - startTime
+	local safeDt = math.clamp(effectiveDt, 0, 0.2)
+	local t = virtualTime
 
 	table.clear(moveParts)
 	table.clear(moveCFrames)
@@ -2691,6 +2753,14 @@ sharedEnv.MimiHub_Cleanup = function()
 		removeEspForPlayer(targetPlayer)
 	end
 
+	if sharedEnv.__mimi_orig_wait and rawget(sharedEnv, "task") then
+		sharedEnv.task.wait = sharedEnv.__mimi_orig_wait
+	end
+
+	if currentHumanoid and currentHumanoid.Parent then
+		currentHumanoid.WalkSpeed = 16
+	end
+
 	disconnectCharacterConns()
 	restoreNoclipCollisions()
 	disableFly()
@@ -2706,7 +2776,7 @@ sharedEnv.MimiHub_Cleanup = function()
 end
 
 -- ==========================================
--- STARTUP: LOAD CONFIG FIRST, THEN BIND CHARACTER
+-- STARTUP
 -- ==========================================
 local _, loadMsg = loadSavedConfig()
 cfgStatus.Text = "Status: " .. loadMsg
